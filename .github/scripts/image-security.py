@@ -46,6 +46,10 @@ DIGEST = re.compile(r"sha256:[0-9a-f]{64}\Z")
 class IncompleteCoverage(ValueError):
     """Valid image evidence that cannot support a complete security decision."""
 
+    def __init__(self, message, evaluation):
+        super().__init__(message)
+        self.evaluation = {**evaluation, "exit_code": 2, "error": message}
+
 
 class ComposeLoader(yaml.SafeLoader):
     """Safe YAML with ordinary duplicate keys rejected before merge expansion."""
@@ -155,22 +159,25 @@ def evaluate_report(report, image, platform):
             findings += 1
             if finding["Severity"] in ("HIGH", "CRITICAL") and fixed.strip():
                 fixable += 1
-    if not isinstance(system, dict) or not system.get("Family") or not system.get("Name"):
-        raise IncompleteCoverage("Operating-system coverage is unknown")
-    if not results:
-        raise IncompleteCoverage("Missing package scan results")
-    if not os_packages:
-        raise IncompleteCoverage("No operating-system package inventory was scanned")
-    return {
+    operating_system_known = isinstance(system, dict) and bool(system.get("Family") and system.get("Name"))
+    end_of_life = system.get("EOSL", False) if operating_system_known else None
+    evaluation = {
         "image": image,
         "platform": platform,
         "image_id": metadata["ImageID"],
         "repo_digests": metadata.get("RepoDigests", []),
         "findings": findings,
         "fixable_high_critical": fixable,
-        "end_of_life_os": system.get("EOSL", False),
-        "exit_code": 1 if fixable or system.get("EOSL", False) else 0,
+        "end_of_life_os": end_of_life,
+        "exit_code": 1 if fixable or end_of_life else 0,
     }
+    if not operating_system_known:
+        raise IncompleteCoverage("Operating-system coverage is unknown", evaluation)
+    if not results:
+        raise IncompleteCoverage("Missing package scan results", evaluation)
+    if not os_packages:
+        raise IncompleteCoverage("No operating-system package inventory was scanned", evaluation)
+    return evaluation
 
 
 def run_logged(command, log, cwd, environment, timeout=1000):
@@ -229,7 +236,12 @@ def scan_package(root, pack, platform, report_dir):
                     for run in sarif["runs"]:
                         run["automationDetails"] = {"id": f"container-images-partial/{name}/{platform.split('/')[-1]}/"}
                     sarif_path.write_text(json.dumps(sarif, indent=2) + "\n")
-                    raise coverage_error
+                    result_code = 2
+                    evaluation = coverage_error.evaluation
+                    summary.append(evaluation)
+                    print(f"::error::{name}: {coverage_error}; "
+                          f"{evaluation['fixable_high_critical']} fixable high/critical findings in the scanned inventory")
+                    continue
                 sarif_path.write_bytes(converted_path.read_bytes())
                 result_code = max(result_code, evaluation["exit_code"])
                 summary.append(evaluation)

@@ -20,6 +20,7 @@ def report(image="linuxserver/jellyfin:latest", platform="linux/amd64"):
     return {"SchemaVersion": 2, "ArtifactName": image, "ArtifactType": "container_image",
             "Metadata": {"ImageID": "sha256:" + "a" * 64,
                          "ImageConfig": {"architecture": architecture, "os": os_name},
+                         "RepoDigests": [image.split(":")[0] + "@sha256:" + "b" * 64],
                          "OS": {"Family": "alpine", "Name": "3.23"}},
             "Results": [{"Class": "os-pkgs", "Target": "alpine", "Packages": [{"Name": "example", "Version": "1.0"}]}]}
 
@@ -269,7 +270,14 @@ class ImageScanTests(unittest.TestCase):
             with self.subTest(problem=problem):
                 code, summary, sarif, calls, preserved = self.run_report_preservation_scan(problem)
                 self.assertEqual(code, 2)
-                self.assertEqual(summary["images"][0]["exit_code"], 2)
+                entry = summary["images"][0]
+                self.assertEqual(entry["exit_code"], 2)
+                self.assertIn("error", entry)
+                self.assertEqual(entry["image_id"], "sha256:" + "a" * 64)
+                self.assertEqual(entry["repo_digests"], ["emby/embyserver@sha256:" + "b" * 64])
+                self.assertEqual(entry["fixable_high_critical"], 0 if problem == "missing-results" else 1)
+                if problem == "missing-os":
+                    self.assertIsNone(entry["end_of_life_os"])
                 self.assertTrue(preserved)
                 self.assertEqual(len([c for c in calls if c[1] == "image"]), 4)
                 self.assertEqual(set(sarif), {"emby", "swag", "easyepg", "telerising"})
